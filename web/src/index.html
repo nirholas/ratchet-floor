@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RatchetFloor: A price floor that only ever moves up</title>
-<meta name="description" content="A price floor that only ever moves up.">
+<title>RatchetFloor: a Uniswap v4 hook whose price floor only ever rises</title>
+<meta name="description" content="A Uniswap v4 hook that records a pool's highest tick and reverts any swap that would end more than a set number of ticks below it, so the floor can rise but never fall. Unaudited.">
 <link rel="canonical" href="https://ratchet-floor.pages.dev/">
 <meta name="robots" content="index, follow, max-image-preview:large">
 <meta name="theme-color" content="#07080b">
@@ -12,20 +12,20 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="RatchetFloor">
 <meta property="og:title" content="RatchetFloor">
-<meta property="og:description" content="A price floor that only ever moves up.">
+<meta property="og:description" content="A Uniswap v4 hook that records a pool's highest tick and reverts any swap that would end more than a set number of ticks below it, so the floor can rise but never fall. Unaudited.">
 <meta property="og:url" content="https://ratchet-floor.pages.dev/">
 <meta property="og:image" content="https://ratchet-floor.pages.dev/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="RatchetFloor">
-<meta name="twitter:description" content="A price floor that only ever moves up.">
+<meta name="twitter:description" content="A Uniswap v4 hook that records a pool's highest tick and reverts any swap that would end more than a set number of ticks below it, so the floor can rise but never fall. Unaudited.">
 <meta name="twitter:image" content="https://ratchet-floor.pages.dev/og.png">
 
 <link rel="stylesheet" href="/assets/site.css">
 <link rel="alternate" type="text/plain" title="For language models" href="/llms.txt">
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"RatchetFloor","description":"A price floor that only ever moves up.","url":"https://ratchet-floor.pages.dev","codeRepository":"https://github.com/nirholas/ratchet-floor","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"price-floor, launch, no-admin, oracle-free","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"RatchetFloor","description":"A Uniswap v4 hook that records a pool's highest tick and reverts any swap that would end more than a set number of ticks below it, so the floor can rise but never fall. Unaudited.","url":"https://ratchet-floor.pages.dev","codeRepository":"https://github.com/nirholas/ratchet-floor","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"price-floor, launch, no-admin, oracle-free","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -83,29 +83,27 @@
 
     <h2 id="using">Using it</h2>
     <p>
-      Uniswap v4 removed <code>hookData</code> from <code>initialize</code>, so per-pool parameters arrive out of band.
-      Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards,
-      including you.
+      The constructor takes one argument, the chain's Uniswap v4 <code>PoolManager</code>, and the hook address must carry
+      the <code>0x1040</code> permission bits (mined CREATE2 salt). Uniswap v4 removed <code>hookData</code> from
+      <code>initialize</code>, so per-pool parameters arrive out of band: call <code>configure</code> for a pool key whose
+      pool does not exist yet, then initialize. Once the pool exists the offset is final. Until then anyone can call
+      <code>configure</code> again for the same key, so configure and initialize in one transaction.
     </p>
-    <pre><code>hook.configure(
-    key,
-    RatchetFloorHook.Config({
-        offsetTicks: /* uint24 */ 0
-    })
-);
+    <pre><code>RatchetFloorHook hook = new RatchetFloorHook{salt: salt}(poolManager);
+
+hook.configure(key, RatchetFloorHook.Config({offsetTicks: 2000}));
 
 poolManager.initialize(key, startingSqrtPriceX96);</code></pre>
-    
+    <p>One tick is a 0.01% price step, so 2000 ticks puts the floor about 18% below the high. Sellers pass <code>sqrtPriceFloorX96(id)</code> as the swap's price limit to fill up to the floor instead of reverting.</p>
 
     <h3>Parameters</h3>
     <table>
-        <thead><tr><th>Parameter</th><th>Type</th><th>Units</th></tr></thead>
-        <tbody><tr><td><code>offsetTicks</code></td><td><code>uint24</code></td><td>ticks</td></tr></tbody>
-      </table>
+      <thead><tr><th>Parameter</th><th>Type</th><th>Units</th></tr></thead>
+      <tbody><tr><td><code>offsetTicks</code></td><td><code>uint24</code></td><td>ticks below the high-water tick, not zero</td></tr></tbody>
+    </table>
 
     <h3>From TypeScript</h3>
-    <pre><code>npm i @hookforge/sdk
-
+    <pre><code>// @hookforge/sdk is not on npm yet: build it from a clone of the HookForge repository
 import {getHook, hookAddress, poolKeyFor} from "@hookforge/sdk";
 
 const hook = getHook("ratchet-floor");
@@ -156,9 +154,7 @@ forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast --verify</code><
     <div class="callout callout--warn">
       <h3>Status</h3>
       <p>
-        <strong>Unaudited.</strong> Built to an audited shape, on OpenZeppelin's audited hook bases, and tested against
-        a real <code>PoolManager</code>. No third party has reviewed it. Read "where it does not help" above before
-        putting money behind it. Not affiliated with Uniswap Labs.
+        <strong>Unaudited.</strong> The hook extends OpenZeppelin's <code>BaseHook</code> from the <code>uniswap-hooks</code> library and is tested against a real <code>PoolManager</code>. No third party has reviewed it. Read "where it does not help" above before putting money behind it. Not affiliated with Uniswap Labs.
       </p>
     </div>
   </section>
