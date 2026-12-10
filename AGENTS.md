@@ -4,7 +4,7 @@ Operating notes for AI coding agents (Claude Code, Codex, Cursor, Copilot and ot
 
 ## What this repository is
 
-A price floor that only ever moves up.
+RatchetFloor is a Uniswap v4 hook that records the highest tick a pool has reached and reverts any swap that would leave the pool more than a fixed number of ticks below it, so the pool's price floor can rise but never fall.
 
 - Homepage: https://ratchet-floor.pages.dev
 - Source: https://github.com/nirholas/ratchet-floor
@@ -13,31 +13,38 @@ A price floor that only ever moves up.
 
 ## Repository layout
 
-- `docs/`
-- `lib/`
-- `script/`
-- `src/`
-- `test/`
-- `web/`
-- `README.md`
-- `LICENSE`
-- `package.json`
-
-Tests live in `test/`. Add or update a test next to the code you change.
+- `src/hooks/RatchetFloorHook.sol`: the hook (callbacks `afterInitialize`, `afterSwap`; mask `0x1040`).
+- `src/base/`: `ForgeHook` (OpenZeppelin `BaseHook` plus metadata), `ForgeMetadata`, `PoolConfigurable` (per-pool `configure`, locked once the pool exists).
+- `src/libraries/Chains.sol`, `src/interfaces/IHookMetadata.sol`: PoolManager address book and the on-chain metadata interface.
+- `test/RatchetFloorHook.t.sol`: hook tests (including fuzz tests).
+- `script/Deploy.s.sol`: mines a CREATE2 salt and deploys with the chain's `PoolManager`.
+- `hook.json`: generated manifest that `specURI()` points at. Its deterministic addresses depend on the contract's init code, so recompute them when `src/` changes. `web/`: the static site (`node web/build.mjs`, output in the gitignored `web/dist`). `docs/`: deploying and integrating notes.
+- `lib/`: git submodules (forge-std, v4-core, v4-periphery, uniswap-hooks, openzeppelin-contracts).
 
 ## Setup
 
 ```bash
-npm install
+git clone --recurse-submodules https://github.com/nirholas/ratchet-floor
+cd ratchet-floor
 ```
 
 ## Commands
 
 | Task | Command |
 |---|---|
-| build | `npm run build` |
+| build | `forge build` |
+| test | `forge test` |
+| build the site | `node web/build.mjs` |
 
-Run the test and lint commands above before you consider a change finished. If a command fails on code you did not touch, say so in your report instead of silently skipping it.
+There is no npm install step: `package.json` only holds metadata and script aliases.
+
+## Rules for this repo
+
+- The hook has no owner and no admin function. Do not add one.
+- The floor is monotone: the code may only replace it with a higher value. Keep that property.
+- `configure` terms are final once the pool exists. Keep that property.
+- Compute the address mask from `getHookPermissions()` (`0x1040`) and keep `script/Deploy.s.sol` `FLAGS` equal to it.
+- Never claim a deployment: `hook.json` addresses are deterministic and have no code at them.
 
 ## Conventions
 

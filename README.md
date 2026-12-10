@@ -1,18 +1,35 @@
 # RatchetFloor
 
-<!-- three.ws:badges -->
-[![GitHub stars](https://img.shields.io/github/stars/nirholas/ratchet-floor?style=flat&logo=github)](https://github.com/nirholas/ratchet-floor/stargazers) [![License](https://img.shields.io/github/license/nirholas/ratchet-floor?style=flat)](https://github.com/nirholas/ratchet-floor/blob/HEAD/LICENSE) [![Last commit](https://img.shields.io/github/last-commit/nirholas/ratchet-floor?style=flat)](https://github.com/nirholas/ratchet-floor/commits) [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat)](https://github.com/nirholas/ratchet-floor/pulls) [![AI agent friendly](https://img.shields.io/badge/AI%20agents-AGENTS.md%20%2B%20llms.txt-6d5dfc?style=flat)](https://github.com/nirholas/ratchet-floor/blob/HEAD/AGENTS.md)
-<!-- /three.ws:badges -->
+RatchetFloor is a Uniswap v4 hook that records the highest tick a pool has reached and reverts any swap that would leave the pool more than a fixed number of ticks below it, so the pool's price floor can rise but never fall.
 
-
-**A price floor that only ever moves up.**
-
-A production Uniswap v4 hook. It holds no funds and takes no fee for itself. No owner, no pause switch, no upgrade path.
+**Unaudited.** No third party has reviewed this code. This repository publishes no deployed address: the deterministic addresses in `hook.json` have no code at them, so you mine a salt and deploy your own copy.
 
 - **Site:** https://ratchet-floor.pages.dev
 - **Catalogue:** https://hookforge.pages.dev
 - **Contract:** [`src/hooks/RatchetFloorHook.sol`](src/hooks/RatchetFloorHook.sol)
 - **Licence:** Apache-2.0
+
+## What it does
+
+| | |
+| --- | --- |
+| Callbacks | `afterInitialize`, `afterSwap` (2 of 14) |
+| Address mask | `0x1040` (`AFTER_INITIALIZE` 1<<12, `AFTER_SWAP` 1<<6) |
+| Floor rule | `floor = max(floor, highWaterTick - offsetTicks)`. The opening floor is the opening tick minus `offsetTicks`. After each swap the hook reads the pool's tick, reverts with `BelowFloor` if it is under the floor, and raises the floor if the tick is a new high. |
+| Which price | The pool tick, so the price of `currency0` in `currency1`. The floor protects holders of `currency0`. |
+| Pool fee | Untouched. It does not override the fee and works with any fee tier. |
+| Funds | None held, none taken. No return-delta flags are set. Storage is two ticks per pool. |
+| Pools served | Any number. Each pool key is configured separately. |
+| Admin | None. No owner, no setter, no pause, no upgrade path, so nobody can lower a floor. |
+
+## What it does not do
+
+- It does not buy anything. It holds no capital, so it does not defend the floor with a bid: once the price reaches the floor, selling into the pool stops until the price recovers.
+- It does not stop liquidity from leaving. Providers can withdraw at any price.
+- It does not stop trading on other venues, so the market price can sit below the floor elsewhere.
+- It does not ignore manipulation of the high. Any swap that ends above the old high raises the floor permanently, so one large buy in a thin pool moves the floor up and nothing moves it back.
+- It does not partially fill a sell for a caller that passes no price limit: that swap reverts. A caller that passes `sqrtPriceFloorX96(id)` as the limit fills up to the floor and stops.
+- It does not allow the offset to change once the pool exists.
 
 ## How it works
 
@@ -34,25 +51,32 @@ This guarantees the pool will not print below the floor. It does not guarantee a
 
 ## Using it
 
-Uniswap v4 removed `hookData` from `initialize`, so per-pool parameters arrive out of band. Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards, including you.
+The constructor takes one argument, the chain's Uniswap v4 `PoolManager`. The address must carry the `0x1040` permission bits, so it is deployed with a mined CREATE2 salt (`script/Deploy.s.sol` mines it and resolves the `PoolManager` from the chain id).
+
+Uniswap v4 removed `hookData` from `initialize`, so per-pool parameters arrive out of band. Call `configure` for a pool key whose pool does not exist yet, then initialize. Once the pool exists the offset is final. Until then anyone can call `configure` again for the same key and replace it, so configure and initialize in one transaction (or read `configOf` right before you initialize).
 
 ```solidity
-hook.configure(
-    key,
-    RatchetFloorHook.Config({
-        offsetTicks: /* uint24 */ 0
-    })
-);
+RatchetFloorHook hook = new RatchetFloorHook{salt: salt}(poolManager);
+
+hook.configure(key, RatchetFloorHook.Config({offsetTicks: 2000}));
 
 poolManager.initialize(key, startingSqrtPriceX96);
 ```
 
+One tick is a 0.01% price step, so `offsetTicks: 2000` puts the floor about 18% below the high (1.0001^-2000 is 0.819). Sellers should pass the floor as the swap's price limit:
+
+```solidity
+uint160 limit = hook.sqrtPriceFloorX96(poolId); // price at the current floor tick
+// swap(..., sqrtPriceLimitX96: limit) fills up to the floor and stops
+```
+
+Read the state with `floorOf(id)` (high-water tick and floor tick), `floorTick(id)` and `configOf(id)`. `FloorRaised` is emitted when a new high raises the floor and never for a decline.
 
 ### Parameters
 
 | Parameter | Type | Units |
 | --- | --- | --- |
-| `offsetTicks` | `uint24` | ticks |
+| `offsetTicks` | `uint24` | ticks below the high-water tick. Must not be zero. A value wider than the whole tick range (1,774,544) puts the floor at the lowest tick |
 
 ## What it reverts with
 
@@ -94,7 +118,7 @@ forge build
 forge test
 ```
 
-Foundry 1.7 or newer, Solidity 0.8.26, EVM version `cancun` (Uniswap v4 requires transient storage).
+Solidity 0.8.26, EVM version `cancun` (Uniswap v4 requires transient storage). The tests were run with Foundry 1.10.1.
 
 ## Deploy
 
@@ -110,34 +134,54 @@ Needs `PRIVATE_KEY` in the environment and a funded deployer on the target chain
 
 ## Status
 
-**Unaudited.** Built to an audited shape, on OpenZeppelin's audited hook bases, and tested against a real `PoolManager`. No third party has reviewed it. Read "where it does not help" above before putting money behind it.
+**Unaudited.** The hook extends OpenZeppelin's `BaseHook` from the `uniswap-hooks` library and is tested against a real `PoolManager`. No third party has reviewed it. Read "where it does not help" above before putting money behind it.
 
 Not affiliated with Uniswap Labs.
 
-## Star History
+## FAQ
 
-[![Star History Chart](https://api.star-history.com/svg?repos=nirholas/ratchet-floor&type=Date)](https://www.star-history.com/#nirholas/ratchet-floor&Date)
+### What is RatchetFloor?
+
+A Uniswap v4 hook (`RatchetFloorHook`) that keeps a per-pool floor tick. The floor is the highest tick the pool has reached minus `offsetTicks`. It can only go up, and a swap that would end below it reverts.
+
+### How is it different from a treasury floor or a buyback?
+
+A treasury or buyback floor is a promise backed by a balance and by whoever controls it. RatchetFloor holds no balance and has no key: the floor is an invariant of the pool, so nothing is spent defending it and nothing can lower it. The cost is that it gives sellers no bid (see the next answer).
+
+### Can I always sell at the floor?
+
+No. The hook refuses swaps that would price the pool below the floor, but it buys nothing. Once the price reaches the floor, there is nobody to sell to inside this pool until the price recovers. It turns a falling price into a halt.
+
+### What does a swap that hits the floor do?
+
+If the swap carries `sqrtPriceFloorX96(id)` as its `sqrtPriceLimitX96`, it fills as far as the floor allows and stops. If it carries no useful limit, the `afterSwap` check reverts with `BelowFloor(tick, floorTick)`. Routers should read the floor and pass it as the limit.
+
+### Can the floor be lowered?
+
+No. There is no setter, no owner and no emergency path, and the code only ever replaces the floor with a higher value. The offset is fixed when the pool is created.
+
+### Can someone push the floor up on purpose?
+
+Yes. Any swap that ends above the old high raises the floor by the same amount, permanently. In a thin pool a single large buy can ratchet the floor far above where the market later settles, and the pool then cannot trade below it. Size the liquidity and the offset with that in mind.
+
+### Which price does it protect?
+
+The pool tick, which is the price of `currency0` measured in `currency1`. A holder of `currency0` is protected from the price falling below the floor. For a pool where the token you care about is `currency1`, the floor is on the wrong side.
+
+### Can the offset change after the pool exists?
+
+No. `configure` reverts with `PoolAlreadyInitialized` once the pool exists. Before that it has no one-shot guard, so anyone can call it again for the same key and overwrite the offset: configure and initialize in one transaction.
+
+### Which permission bits does it need, and is it deployed or audited?
+
+`afterInitialize` and `afterSwap`: mask `0x1040`. It is unaudited and this repository lists no live deployment. `forge test` runs 12 tests (two are fuzz tests), and `script/Deploy.s.sol` takes only the `PoolManager` for the current chain.
 
 <!-- three.ws:growth -->
-## Support the project
-
-If ratchet-floor saves you time, **[star it on GitHub](https://github.com/nirholas/ratchet-floor)**. Stars are how other developers and AI agents find the repositories worth trusting, and they cost you one click.
-
-Know someone who would use it? [Post on X](https://twitter.com/intent/tweet?text=ratchet-floor%3A%20A%20price%20floor%20that%20only%20ever%20moves%20up&url=https%3A%2F%2Fgithub.com%2Fnirholas%2Fratchet-floor) · [Share on Bluesky](https://bsky.app/intent/compose?text=ratchet-floor%3A%20A%20price%20floor%20that%20only%20ever%20moves%20up%20https%3A%2F%2Fgithub.com%2Fnirholas%2Fratchet-floor) · [Share on LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fgithub.com%2Fnirholas%2Fratchet-floor) · [Submit to Hacker News](https://news.ycombinator.com/submitlink?u=https%3A%2F%2Fgithub.com%2Fnirholas%2Fratchet-floor&t=ratchet-floor%3A%20A%20price%20floor%20that%20only%20ever%20moves%20up) · [Share on Reddit](https://www.reddit.com/submit?url=https%3A%2F%2Fgithub.com%2Fnirholas%2Fratchet-floor&title=ratchet-floor%3A%20A%20price%20floor%20that%20only%20ever%20moves%20up)
-
-## Built for AI agents too
-
-Coding agents and LLM tooling can read this repo directly: [AGENTS.md](./AGENTS.md), [llms.txt](./llms.txt), [llms-full.txt](./llms-full.txt). Point an agent at `https://github.com/nirholas/ratchet-floor` and it has the context it needs.
-
 ## More from the same author
 
 - [All repositories by nirholas](https://github.com/nirholas/nirholas#readme): the full catalog, grouped by topic
 - [three.ws](https://three.ws): the platform for 3D AI agents with Solana wallets, a skill marketplace and x402 payments
 - Questions or ideas: [open an issue](https://github.com/nirholas/ratchet-floor/issues) or [start a discussion](https://github.com/nirholas/ratchet-floor/discussions)
-
-## Contributors
-
-[![Contributors](https://contrib.rocks/image?repo=nirholas/ratchet-floor)](https://github.com/nirholas/ratchet-floor/graphs/contributors)
 
 <!-- /three.ws:growth -->
 

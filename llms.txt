@@ -1,12 +1,13 @@
 # ratchet-floor
 
-> A price floor that only ever moves up.
+> RatchetFloor is a Uniswap v4 hook that records the highest tick a pool has reached and reverts any swap that would leave the pool more than a fixed number of ticks below it, so the pool's price floor can rise but never fall.
 
 ratchet-floor is an open-source repository by nirholas, part of the three.ws ecosystem.
 
 ## Docs
 
 - [README](https://github.com/nirholas/ratchet-floor/blob/HEAD/README.md): install, usage and reference
+- [FAQ](https://github.com/nirholas/ratchet-floor/blob/HEAD/README.md#faq)
 - [How it works](https://github.com/nirholas/ratchet-floor/blob/HEAD/README.md#how-it-works)
 - [Prior art](https://github.com/nirholas/ratchet-floor/blob/HEAD/README.md#prior-art)
 - [Where it does not help](https://github.com/nirholas/ratchet-floor/blob/HEAD/README.md#where-it-does-not-help)
