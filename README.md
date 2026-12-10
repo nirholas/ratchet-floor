@@ -15,7 +15,7 @@ RatchetFloor is a Uniswap v4 hook that records the highest tick a pool has reach
 | --- | --- |
 | Callbacks | `afterInitialize`, `afterSwap` (2 of 14) |
 | Address mask | `0x1040` (`AFTER_INITIALIZE` 1<<12, `AFTER_SWAP` 1<<6) |
-| Floor rule | `floor = max(floor, highWaterTick - offsetTicks)`. The opening floor is the opening tick minus `offsetTicks`. After each swap the hook reads the pool's tick, reverts with `BelowFloor` if it is under the floor, and raises the floor if the tick is a new high. |
+| Floor rule | `floor = max(floor, highWaterTick - offsetTicks)`. The opening floor is the opening tick minus `offsetTicks`. After each swap the hook reads the pool's price, reverts with `BelowFloor` if it is under the floor price (it compares prices rather than ticks, because a sell that stops exactly on an initialized floor tick is recorded as `floorTick - 1`), and raises the floor if the tick is a new high. |
 | Which price | The pool tick, so the price of `currency0` in `currency1`. The floor protects holders of `currency0`. |
 | Pool fee | Untouched. It does not override the fee and works with any fee tier. |
 | Funds | None held, none taken. No return-delta flags are set. Storage is two ticks per pool. |

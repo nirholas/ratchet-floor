@@ -135,6 +135,30 @@ contract RatchetFloorHookTest is ForgeTest {
         assertGe(poolSqrtPrice(poolKey), limit, "the pool stopped at the floor rather than crossing it");
     }
 
+    /// @dev When the price comes down onto a tick boundary that has liquidity on it, the PoolManager records the tick
+    /// as the one below the boundary, even though the price is exactly the boundary's. A floor that sits on such a
+    /// boundary used to compare that tick against itself and refuse the very sell the hook tells routers to make.
+    function test_sellingWithTheFloorAsPriceLimitFillsWhenTheFloorIsAnInitializedTick() public {
+        PoolKey memory onBoundary = PoolKey(currency0, currency1, 500, 60, IHooks(address(hook)));
+        hook.configure(onBoundary, RatchetFloorHook.Config(600));
+        manager.initialize(onBoundary, SQRT_PRICE_1_1);
+        // A position whose lower edge is the floor: the floor tick is now initialized.
+        modifyLiquidityRouter.modifyLiquidity(
+            onBoundary, ModifyLiquidityParams(-600, 600, 1e19, bytes32(0)), ZERO_BYTES
+        );
+        PoolId id = onBoundary.toId();
+        assertEq(hook.floorTick(id), -600, "sanity: the floor sits on the position's lower edge");
+
+        uint160 limit = hook.sqrtPriceFloorX96(id);
+        swapRouter.swap(
+            onBoundary,
+            SwapParams({zeroForOne: true, amountSpecified: -100e18, sqrtPriceLimitX96: limit}),
+            PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
+            ZERO_BYTES
+        );
+        assertEq(poolSqrtPrice(onBoundary), limit, "the sell stopped exactly at the floor");
+    }
+
     function test_floorPriceMatchesFloorTick() public view {
         assertEq(hook.sqrtPriceFloorX96(poolId), TickMath.getSqrtPriceAtTick(hook.floorTick(poolId)));
     }

@@ -146,10 +146,13 @@ contract RatchetFloorHook is ForgeHook, PoolConfigurable {
         returns (bytes4, int128)
     {
         PoolId id = PoolId.wrap(keccak256(abi.encode(key)));
-        (, int24 tick,,) = poolManager.getSlot0(id);
+        (uint160 sqrtPriceX96, int24 tick,,) = poolManager.getSlot0(id);
 
         Floor memory state = floorOf[id];
-        if (tick < state.floorTick) revert BelowFloor(tick, state.floorTick);
+        // Compare prices, not ticks. A sell that stops exactly on the floor price is at the floor, but when the floor
+        // is an initialized tick the PoolManager records the crossed tick as `floorTick - 1`, so a tick comparison
+        // would revert the very swap that carried `sqrtPriceFloorX96` as its limit.
+        if (sqrtPriceX96 < TickMath.getSqrtPriceAtTick(state.floorTick)) revert BelowFloor(tick, state.floorTick);
 
         if (tick > state.highWaterTick) {
             int24 raised = _floorBelow(tick, configOf[id].offsetTicks);
