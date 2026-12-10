@@ -157,4 +157,19 @@ contract RatchetFloorHookTest is ForgeTest {
         assertLe(floor, highWater - int24(int256(uint256(OFFSET))) + 1);
         assertGe(highWater, floor);
     }
+
+    /// @dev `offsetTicks` is a `uint24` but ticks are `int24`, so an offset of 2^23 or more used to wrap when it was
+    /// cast. The opening floor then landed above the opening price (or the subtraction overflowed), so the pool
+    /// either failed to initialize or opened already below its own floor. An offset wider than the whole tick range
+    /// must clamp the floor to the lowest tick instead.
+    function testFuzz_anOffsetWiderThanTheTickRangeClampsTheFloorToTheMinimumTick(uint24 offset) public {
+        offset = uint24(bound(uint256(offset), 1_774_545, type(uint24).max));
+        PoolKey memory wide = PoolKey(currency0, currency1, 3000, 120, IHooks(address(hook)));
+        hook.configure(wide, RatchetFloorHook.Config(offset));
+        manager.initialize(wide, SQRT_PRICE_1_1);
+
+        (int24 highWater, int24 floor) = hook.floorOf(wide.toId());
+        assertEq(highWater, 0);
+        assertEq(floor, TickMath.MIN_TICK, "a wider-than-range offset puts the floor at the minimum tick");
+    }
 }

@@ -133,7 +133,7 @@ contract RatchetFloorHook is ForgeHook, PoolConfigurable {
         Config memory cfg = configOf[id];
         if (cfg.offsetTicks == 0) revert PoolNotConfigured();
 
-        int24 opening = _clampTick(tick - int24(int256(uint256(cfg.offsetTicks))));
+        int24 opening = _floorBelow(tick, cfg.offsetTicks);
         floorOf[id] = Floor(tick, opening);
         emit FloorRaised(id, tick, opening);
         return this.afterInitialize.selector;
@@ -152,7 +152,7 @@ contract RatchetFloorHook is ForgeHook, PoolConfigurable {
         if (tick < state.floorTick) revert BelowFloor(tick, state.floorTick);
 
         if (tick > state.highWaterTick) {
-            int24 raised = _clampTick(tick - int24(int256(uint256(configOf[id].offsetTicks))));
+            int24 raised = _floorBelow(tick, configOf[id].offsetTicks);
             // The floor is a maximum over history, so a new high can only ever raise it.
             if (raised > state.floorTick) {
                 floorOf[id] = Floor(tick, raised);
@@ -165,11 +165,14 @@ contract RatchetFloorHook is ForgeHook, PoolConfigurable {
         return (this.afterSwap.selector, 0);
     }
 
-    /// @dev Keeps a derived tick inside the range Uniswap accepts, so a pool near the bottom cannot underflow it.
-    function _clampTick(int24 tick) private pure returns (int24) {
-        if (tick < TickMath.MIN_TICK) return TickMath.MIN_TICK;
-        if (tick > TickMath.MAX_TICK) return TickMath.MAX_TICK;
-        return tick;
+    /// @dev `tick - offset`, clamped to the range Uniswap accepts. The subtraction is done in `int256` because
+    /// `offsetTicks` is a `uint24` and does not fit an `int24` above 2^23, so an offset wider than the whole tick
+    /// range puts the floor at the lowest tick instead of wrapping.
+    function _floorBelow(int24 tick, uint24 offset) private pure returns (int24) {
+        int256 floor = int256(tick) - int256(uint256(offset));
+        if (floor < TickMath.MIN_TICK) return TickMath.MIN_TICK;
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return int24(floor);
     }
 
     function _manager() internal view override returns (IPoolManager) {
